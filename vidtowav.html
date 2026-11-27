@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Audio + Video to WAV Combiner</title>
+<style>
+:root{color-scheme:dark;--bg:#101114;--panel:#191b21;--line:#30343e;--muted:#a5a9b5;--accent:#ff4d5e;--text:#f5f6f8}
+*{box-sizing:border-box}body{margin:0;padding:24px 13px;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+main{max-width:780px;margin:auto}.head{text-align:center;margin:10px 0 24px}.logo{font-size:28px;color:#ff7180;background:#302027;border-radius:15px;width:55px;height:55px;display:grid;place-items:center;margin:0 auto 12px}
+h1{font-size:clamp(26px,5vw,37px);line-height:1.15;margin:0 0 8px}.muted{color:var(--muted)}.panel{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:19px}
+.drop{display:block;text-align:center;padding:26px 12px;border:1.5px dashed #59606e;border-radius:13px;cursor:pointer}.drop.over{border-color:var(--accent);background:#281e24}.drop b{display:block;font-size:17px;margin:6px 0}
+input[type=file]{display:none}.pickers{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:11px}.pick{padding:12px;border-radius:10px;text-align:center;background:#292d36;border:1px solid #3a3f4b;font-weight:650;cursor:pointer}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:15px 0 8px}.count,.small{font-size:13px;color:var(--muted)}
+ul{list-style:none;padding:0;margin:12px 0;display:grid;gap:8px}.file{display:flex;align-items:center;gap:9px;background:#22252d;border:1px solid #343843;border-radius:11px;padding:10px}
+.n{width:29px;height:29px;display:grid;place-items:center;background:#363a45;border-radius:8px;flex:none}.tag{font-size:10px;font-weight:700;color:#ffadb5;background:#3b272d;border-radius:5px;padding:3px 6px}
+.meta{min-width:0;flex:1}.fname{font-weight:650;overflow-wrap:anywhere}.fsize{font-size:12px;color:var(--muted)}.tools{display:flex;gap:5px}.tools button{padding:6px 9px}
+button{border:0;border-radius:10px;padding:11px 15px;font:650 14px system-ui;cursor:pointer}button:disabled{opacity:.4;cursor:not-allowed}.primary{background:var(--accent);color:white}.secondary,.tiny{background:#30343e;color:#f0f1f4}.tiny{padding:7px 9px}
+.options{display:flex;gap:16px;flex-wrap:wrap;color:var(--muted);font-size:13px}.options label{display:flex;align-items:center;gap:7px}
+.progress{height:7px;background:#30343e;border-radius:20px;overflow:hidden;display:none;margin-top:15px}.bar{height:100%;width:0;background:var(--accent);transition:width .2s}
+.status{font-size:13px;color:var(--muted);margin-top:12px;min-height:22px}.result{display:none;background:#202b25;border:1px solid #36533f;border-radius:12px;padding:13px;margin-top:15px}audio{width:100%;margin:10px 0}
+.note{font-size:12px;color:var(--muted);margin:14px 1px 0}.footer{text-align:center;color:#777d89;font-size:12px;margin:22px}
+@media(max-width:520px){.panel{padding:13px}.pickers{grid-template-columns:1fr}.file{gap:6px}.tag{display:none}.tools button{padding:6px 7px}}
+</style>
+</head>
+<body><main>
+<header class="head"><div class="logo">♫</div><h1>Audio + Video Combiner</h1><div class="muted">Extract audio from videos and combine everything into one WAV.</div></header>
+<section class="panel">
+<label class="drop" id="drop"><div style="font-size:28px">＋</div><b>Add audio and video files</b><span class="small">Select several files or drag them here</span></label>
+<div class="pickers">
+<label class="pick">♫ Choose audio files<input id="audioFiles" type="file" multiple accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus"></label>
+<label class="pick">▶ Choose video files<input id="videoFiles" type="file" multiple accept="video/*,.mp4,.mkv,.mov,.webm,.avi,.m4v"></label>
+</div>
+<div class="row"><span class="count" id="count">No files added</span><button class="secondary" id="clear" disabled>Clear all</button></div>
+<ul id="list"></ul>
+<div class="row"><div class="options"><label><input id="gap" type="checkbox"> Add 0.5 sec silence between files</label></div><button class="primary" id="go" disabled>Extract & Combine</button></div>
+<div class="progress" id="progress"><div class="bar" id="bar"></div></div>
+<div class="status" id="status">FFmpeg runs locally in your browser. Files are not uploaded.</div>
+<div class="result" id="result"><b>✓ Combined WAV is ready</b><audio id="player" controls></audio><div class="row"><span class="count" id="info"></span><button class="primary" id="save">Download WAV</button></div></div>
+<p class="note"><b>First use:</b> an FFmpeg engine (about 30 MB) loads from the internet. Keep this page open and stay online during first load. After that, selected media is processed locally. Video picture is not included. Large files need free phone memory; on mobile, process a few clips at a time if memory is limited.</p>
+</section><div class="footer">Free · No account · No media upload · WAV output</div>
+</main>
+<script type="module">
+import { FFmpeg } from 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js';
+import { toBlobURL } from 'https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.1/dist/esm/index.js';
+const $=id=>document.getElementById(id);
+const drop=$('drop'),list=$('list'),go=$('go'),clear=$('clear'),status=$('status'),progress=$('progress'),bar=$('bar');
+let files=[],busy=false,ffmpeg=null,outUrl=null,outBlob=null;
+const isVideo=f=>f.type.startsWith('video/')||/\.(mp4|mkv|mov|webm|avi|m4v)$/i.test(f.name);
+const fmt=n=>n<1048576?(n/1024).toFixed(0)+' KB':(n/1048576).toFixed(1)+' MB';
+function render(){
+ list.innerHTML='';
+ files.forEach((f,i)=>{
+  const li=document.createElement('li');li.className='file';
+  const n=document.createElement('span');n.className='n';n.textContent=i+1;
+  const tag=document.createElement('span');tag.className='tag';tag.textContent=isVideo(f)?'VIDEO':'AUDIO';
+  const meta=document.createElement('div');meta.className='meta';
+  const name=document.createElement('div');name.className='fname';name.textContent=f.name;
+  const size=document.createElement('div');size.className='fsize';size.textContent=fmt(f.size);
+  meta.append(name,size);
+  const tools=document.createElement('div');tools.className='tools';
+  [['↑',()=>move(i,-1),i===0],['↓',()=>move(i,1),i===files.length-1],['×',()=>{files.splice(i,1);render()},false]].forEach(([t,fn,disabled])=>{const b=document.createElement('button');b.className='tiny';b.textContent=t;b.disabled=busy||disabled;b.onclick=fn;tools.append(b)});
+  li.append(n,tag,meta,tools);list.append(li);
+ });
+ $('count').textContent=files.length?`${files.length} file${files.length===1?'':'s'} added`:'No files added';
+ go.disabled=busy||!files.length;clear.disabled=busy||!files.length;
+}
+function move(i,d){const j=i+d;if(j<0||j>=files.length)return;[files[i],files[j]]=[files[j],files[i]];render()}
+function add(fs){const arr=[...fs];const valid=arr.filter(f=>isVideo(f)||f.type.startsWith('audio/')||/\.(mp3|wav|m4a|aac|ogg|flac|opus)$/i.test(f.name));files.push(...valid);render();status.textContent=valid.length===arr.length?'Files added. Arrange their order, then combine.':'Some unsupported files were skipped.'}
+$('audioFiles').onchange=e=>{add(e.target.files);e.target.value=''};
+$('videoFiles').onchange=e=>{add(e.target.files);e.target.value=''};
+drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')};drop.ondragleave=()=>drop.classList.remove('over');
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');add(e.dataTransfer.files)};
+clear.onclick=()=>{files=[];render();$('result').style.display='none';status.textContent='List cleared.';if(outUrl)URL.revokeObjectURL(outUrl);outUrl=null;outBlob=null};
+function set(p,msg){progress.style.display='block';bar.style.width=p+'%';status.textContent=msg}
+const clean=s=>s.replace(/[^a-zA-Z0-9._-]/g,'_');
+async function loadEngine(){
+ if(ffmpeg&&ffmpeg.loaded)return;
+ status.textContent='Loading FFmpeg engine (first use downloads about 30 MB)…';
+ ffmpeg=new FFmpeg();
+ ffmpeg.on('log',({message})=>{ /* FFmpeg diagnostic output */ });
+ await ffmpeg.load({
+  coreURL:await toBlobURL('https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd/ffmpeg-core.js','text/javascript'),
+  wasmURL:await toBlobURL('https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd/ffmpeg-core.wasm','application/wasm')
+ });
+}
+go.onclick=async()=>{
+ if(busy||!files.length)return;
+ busy=true;render();$('result').style.display='none';set(1,'Starting…');
+ const created=[];
+ try{
+  await loadEngine();
+  const inputs=[];
+  for(let i=0;i<files.length;i++){
+   const f=files[i],ext=(f.name.match(/\.([^.]+)$/)?.[1]|| (isVideo(f)?'mp4':'audio')).toLowerCase();
+   const input=`input_${i}.${clean(ext)}`,output=`part_${i}.wav`;
+   await ffmpeg.writeFile(input,new Uint8Array(await f.arrayBuffer()));created.push(input);
+   set(5+Math.round(i/files.length*75),`Extracting audio ${i+1} of ${files.length}: ${f.name}`);
+   const code=await ffmpeg.exec(['-i',input,'-map','0:a:0','-vn','-ac','2','-ar','44100','-c:a','pcm_s16le',output,'-y']);
+   if(code!==0)throw new Error(`Could not extract audio from "${f.name}". It may have no audio track or be damaged.`);
+   inputs.push(output);created.push(output);
+  }
+  set(84,'Joining extracted audio tracks…');
+  const concatText=inputs.map(n=>`file '${n}'`).join('\n');
+  await ffmpeg.writeFile('files.txt',new TextEncoder().encode(concatText));created.push('files.txt');
+  let args=['-f','concat','-safe','0','-i','files.txt'];
+  if($('gap').checked){
+   const silence='silence.wav';created.push(silence);
+   await ffmpeg.exec(['-f','lavfi','-i','anullsrc=r=44100:cl=stereo','-t','0.5','-c:a','pcm_s16le',silence,'-y']);
+   const sequence=[];
+   for(let i=0;i<inputs.length;i++){sequence.push('-i',inputs[i]);if(i<inputs.length-1)sequence.push('-i',silence)}
+   const filter=[];let labels='';
+   for(let i=0;i<inputs.length*2-1;i++)labels+=`[${i}:a]`;
+   filter.push(`${labels}concat=n=${inputs.length*2-1}:v=0:a=1[out]`);
+   args=[...sequence,'-filter_complex',filter.join(';'),'-map','[out]'];
+  }
+  args.push('-ar','44100','-ac','2','-c:a','pcm_s16le','combined.wav','-y');
+  const code=await ffmpeg.exec(args);
+  if(code!==0)throw new Error('FFmpeg could not join the extracted tracks.');
+  set(96,'Preparing downloadable WAV…');
+  const data=await ffmpeg.readFile('combined.wav');outBlob=new Blob([data.buffer],{type:'audio/wav'});
+  if(outUrl)URL.revokeObjectURL(outUrl);outUrl=URL.createObjectURL(outBlob);
+  $('player').src=outUrl;$('info').textContent=fmt(outBlob.size);$('result').style.display='block';
+  set(100,'Done! Your combined WAV is ready.');
+ }catch(err){console.error(err);status.textContent=`Error: ${err.message||err}. Try a supported file or fewer files at once.`}
+ finally{
+  for(const name of created){try{await ffmpeg.deleteFile(name)}catch(e){}}
+  busy=false;render();
+ }
+};
+$('save').onclick=()=>{if(!outBlob)return;const a=document.createElement('a');a.href=outUrl;a.download='combined-audio.wav';document.body.append(a);a.click();a.remove()};
+render();
+</script></body></html>
